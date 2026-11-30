@@ -1,0 +1,106 @@
+
+name: Instagram Auto Clips - ZIP Bootstrap Check
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/30 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: instagram-auto-clips-bootstrap
+  cancel-in-progress: false
+
+jobs:
+  validate-zip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Find and safely extract ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP_FILE="$(find . -maxdepth 2 -type f -name '*.zip' -print -quit)"
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "::error::ZIP file not found."
+            exit 1
+          fi
+
+          python - "$ZIP_FILE" <<'PY'
+          import pathlib
+          import sys
+          import zipfile
+
+          archive = pathlib.Path(sys.argv[1])
+          destination = pathlib.Path("workdir").resolve()
+          destination.mkdir(exist_ok=True)
+
+          with zipfile.ZipFile(archive) as zf:
+              for item in zf.infolist():
+                  target = (destination / item.filename).resolve()
+                  if target != destination and destination not in target.parents:
+                      raise SystemExit(
+                          f"Unsafe ZIP path: {item.filename}"
+                      )
+              zf.extractall(destination)
+
+          apps = list(destination.rglob("app.py"))
+
+          if not apps:
+              raise SystemExit("app.py not found in ZIP.")
+
+          app_root = apps[0].parent
+
+          for required in ("requirements.txt", "tests"):
+              if not (app_root / required).exists():
+                  raise SystemExit(
+                      f"Missing required item: {required}"
+                  )
+
+          pathlib.Path("app_root.txt").write_text(
+              str(app_root), encoding="utf-8"
+          )
+
+          print("ZIP extraction and structure check passed.")
+          PY
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APP_ROOT="$(cat app_root.txt)"
+
+          python -m pip install --upgrade pip
+          python -m pip install pytest
+          python -m pip install -r "$APP_ROOT/requirements.txt"
+
+      - name: Run smoke tests
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APP_ROOT="$(cat app_root.txt)"
+          cd "$APP_ROOT"
+
+          python -m pytest -q tests
+
+      - name: Success report
+        if: success()
+        run: |
+          echo "ZIP extraction passed."
+          echo "Dependencies installed."
+          echo "Included tests passed."
