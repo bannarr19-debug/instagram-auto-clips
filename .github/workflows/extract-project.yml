@@ -1,0 +1,79 @@
+
+name: Extract Instagram Auto Clips Project
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: extract-project
+  cancel-in-progress: false
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract project ZIP safely
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP_FILE="instagram_auto_clips_FINAL_v2.zip"
+
+          test -f "$ZIP_FILE" || {
+            echo "::error::Project ZIP not found"
+            exit 1
+          }
+
+          python - <<'PY'
+          import zipfile
+          from pathlib import Path
+
+          archive = Path("instagram_auto_clips_FINAL_v2.zip")
+          root = Path(".").resolve()
+
+          with zipfile.ZipFile(archive) as z:
+              for item in z.infolist():
+                  target = (root / item.filename).resolve()
+                  if root not in target.parents and target != root:
+                      raise SystemExit("Unsafe ZIP path: " + item.filename)
+
+              z.extractall(root)
+
+          required = [
+              Path("instagram_auto_clips/app.py"),
+              Path("instagram_auto_clips/config/channels.json"),
+              Path(".github/workflows/youtube-channel-monitor.yml")
+          ]
+
+          for path in required:
+              if not path.is_file():
+                  raise SystemExit("Missing: " + str(path))
+
+          print("Project extraction and file checks passed.")
+          PY
+
+      - name: Commit extracted project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add instagram_auto_clips
+          git add .github/workflows/youtube-channel-monitor.yml
+
+          if git diff --cached --quiet; then
+            echo "No new project files to commit."
+          else
+            git commit -m "Add extracted Instagram Auto Clips project"
+            git push
+          fi
